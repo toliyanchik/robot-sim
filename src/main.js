@@ -22,6 +22,12 @@ import './style.css';
 const STORAGE_KEY = 'robovision.settings.v1';
 const GOAL_REACH_RADIUS = 0.95;
 const CRATE_BASE_SIZE = 0.95;
+const WALL_BASE_SIZE = { width: 4.0, height: 1.2, depth: 0.3 };
+const RESIZE_LIMITS = {
+  crate: { min: 0.2, max: 2 },
+  wall: { min: 0.2, max: 10 },
+};
+const MAX_WALL_CIRCLES = 16;
 const CLIMB_MAX_HEIGHT = 0.45;
 const SPEED = 3.0;
 const POV_RENDER_INTERVAL = 350; // ~2.8 fps: превью и сырой буфер POV-кадров
@@ -39,6 +45,7 @@ const DEFAULT_SETTINGS = {
 
 const OBJECT_NAMES = {
   crate: 'оранжевый ящик',
+  wall: 'серая стена',
   barrel: 'малиновая бочка',
   cone: 'синий конус',
 };
@@ -223,6 +230,7 @@ async function boot() {
   const btnFsCta = $('#btnFsCta');
   const btnFsCtaClose = $('#btnFsCtaClose');
   const resizePanel = $('#resizePanel');
+  const resizeTitle = $('#resizeTitle');
   const btnResizeClose = $('#btnResizeClose');
   const sizeX = $('#sizeX');
   const sizeY = $('#sizeY');
@@ -676,6 +684,13 @@ async function boot() {
   // ---------------------------------------------------------------- obstacles
   const OBSTACLE_DEFS = {
     crate: { r: 0.62, height: 0.95, make: makeCrate },
+    wall: {
+      r: 2.0,
+      height: WALL_BASE_SIZE.height,
+      width: WALL_BASE_SIZE.width,
+      depth: WALL_BASE_SIZE.depth,
+      make: makeWall,
+    },
     barrel: { r: 0.5, height: 1.12, make: makeBarrel },
     cone: { r: 0.44, height: 1.0, make: makeCone },
   };
@@ -692,6 +707,32 @@ async function boot() {
       band.position.y = y;
       group.add(band);
     }
+    return group;
+  }
+
+  function makeWall() {
+    const group = new THREE.Group();
+    const bodyMat = new THREE.MeshLambertMaterial({ color: 0x8b9099 });
+    const capMat = new THREE.MeshLambertMaterial({ color: 0xb6bac1 });
+    const baseMat = new THREE.MeshLambertMaterial({ color: 0x5d626b });
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(WALL_BASE_SIZE.width, WALL_BASE_SIZE.height - 0.12, WALL_BASE_SIZE.depth),
+      bodyMat
+    );
+    body.position.y = (WALL_BASE_SIZE.height - 0.12) / 2;
+    group.add(body);
+    const cap = new THREE.Mesh(
+      new THREE.BoxGeometry(WALL_BASE_SIZE.width + 0.04, 0.12, WALL_BASE_SIZE.depth + 0.04),
+      capMat
+    );
+    cap.position.y = WALL_BASE_SIZE.height - 0.06;
+    group.add(cap);
+    const plinth = new THREE.Mesh(
+      new THREE.BoxGeometry(WALL_BASE_SIZE.width + 0.06, 0.08, WALL_BASE_SIZE.depth + 0.06),
+      baseMat
+    );
+    plinth.position.y = 0.04;
+    group.add(plinth);
     return group;
   }
 
@@ -741,10 +782,95 @@ async function boot() {
     return o.type === 'crate' && o.topHeight <= refY + CLIMB_MAX_HEIGHT + 1e-4;
   }
 
+  // Стена в WASM-ядре приближается сеткой окружностей, чтобы длинная тонкая
+  // стена блокировала именно свою полосу, а не огромный круг вокруг центра.
+  function wallCollisionCircles(x, z, rotation, width, depth) {
+    const w = Math.max(0.05, Number(width) || WALL_BASE_SIZE.width);
+    const d = Math.max(0.05, Number(depth) || WALL_BASE_SIZE.depth);
+    const ratio = w / d;
+    let nx = Math.max(1, Math.round(Math.sqrt(MAX_WALL_CIRCLES * ratio)));
+    let ny = Math.max(1, Math.round(Math.sqrt(MAX_WALL_CIRCLES / ratio)));
+    nx = Math.min(nx, MAX_WALL_CIRCLES);
+    ny = Math.min(ny, MAX_WALL_CIRCLES);
+    while (nx * ny > MAX_WALL_CIRCLES) {
+      if (nx >= ny) nx--;
+      else ny--;
+    }
+    nx = Math.max(1, nx);
+    ny = Math.max(1, ny);
+    const cellW = w / nx;
+    const cellD = d / ny;
+    const r = 0.5 * Math.hypot(cellW, cellD) + 0.005;
+    const c = Math.cos(rotation || 0);
+    const s = Math.sin(rotation || 0);
+    const out = [];
+    for (let iy = 0; iy < ny; iy++) {
+      for (let ix = 0; ix < nx; ix++) {
+        const lx = -w / 2 + (ix + 0.5) * cellW;
+        const lz = -d / 2 + (iy + 0.5) * cellD;
+        out.push({
+          x: x + lx * c + lz * s,
+          z: z - lx * s + lz * c,
+          r,
+        });
+      }
+    }
+    return out;
+  }
+
+  function obstacleCollisionCircles(o) {
+    if (o.type === 'wall') {
+      return wallCollisionCircles(o.x, o.z, o.group?.rotation?.y || 0, o.width, o.depth);
+    }
+    return [{ x: o.x, z: o.z, r: o.r }];
+  }
+
+  function newObstacleCircles(type, x, z, def) {
+    if (type === 'wall') {
+      return wallCollisionCircles(x, z, 0, def.width, def.depth);
+    }
+    return [{ x, z, r: def.r }];
+  }
+
+  function overlapsExisting(type, x, z, def) {
+    const newCircles = newObstacleCircles(type, x, z, def);
+    for (const o of obstacles) {
+      const dist = Math.hypot(o.x - x, o.z - z);
+      if (type === 'crate' && o.type === 'crate') {
+        // Ящики можно ставить вплотную друг к другу — чтобы строить лестницу.
+        if (dist < (o.r + def.r) * 0.75) return true;
+        continue;
+      }
+      if (type !== 'wall' && o.type !== 'wall') {
+        if (dist < o.r + def.r + 0.15) return true;
+        continue;
+      }
+      const oldCircles = obstacleCollisionCircles(o);
+      for (const a of newCircles) {
+        for (const b of oldCircles) {
+          if (Math.hypot(a.x - b.x, a.z - b.z) < a.r + b.r + 0.15) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function isNearRobot(type, x, z, def) {
+    const circles = newObstacleCircles(type, x, z, def);
+    return circles.some((c) => Math.hypot(c.x - core.x, c.z - core.z) < c.r + 0.9);
+  }
+
+  function pointBlockedByObstacle(x, z, margin = 0.75) {
+    return obstacles.some((o) =>
+      obstacleCollisionCircles(o).some((c) => Math.hypot(c.x - x, c.z - z) < c.r + margin)
+    );
+  }
+
   function rebuildBlockingList() {
     const list = [];
     for (const o of obstacles) {
-      if (!isReachableCrate(o, supportY)) list.push({ x: o.x, z: o.z, r: o.r });
+      if (isReachableCrate(o, supportY)) continue;
+      for (const c of obstacleCollisionCircles(o)) list.push(c);
     }
     core.setObstacles(list);
     blockingVersion = obstaclesVersion;
@@ -768,15 +894,20 @@ async function boot() {
       return null;
     }
     const def = OBSTACLE_DEFS[type];
+    if (!def) return null;
     const group = def.make();
     group.position.set(x, 0, z);
-    // Ящики, поставленные игроком, ориентируем ровно — удобнее строить лестницу.
-    group.rotation.y = rotation ?? (type === 'crate' ? 0 : Math.random() * Math.PI * 2);
+    // Ящики и стены, поставленные игроком, ориентируем ровно — удобнее строить лестницу/баррикады.
+    group.rotation.y = rotation ?? (type === 'crate' || type === 'wall' ? 0 : Math.random() * Math.PI * 2);
     // Дешёвая мягкая тень-пятно (без shadow map).
+    const blobGeo = type === 'wall' ? new THREE.CircleGeometry(0.5, 16) : new THREE.CircleGeometry(def.r * 1.35, 14);
     const blob = new THREE.Mesh(
-      new THREE.CircleGeometry(def.r * 1.35, 14),
+      blobGeo,
       new THREE.MeshBasicMaterial({ color: 0x0a1626, transparent: true, opacity: 0.17, depthWrite: false })
     );
+    if (type === 'wall') {
+      blob.scale.set((def.width || WALL_BASE_SIZE.width) * 1.12, (def.depth || WALL_BASE_SIZE.depth) * 1.8, 1);
+    }
     blob.rotation.x = -Math.PI / 2;
     blob.position.y = 0.011;
     blob.raycast = () => {}; // тень не должна перехватывать тапы
@@ -784,16 +915,22 @@ async function boot() {
     const id = nextId++;
     group.userData = { kind: 'obstacle', id };
     scene.add(group);
+    const baseWidth = def.width ?? CRATE_BASE_SIZE;
+    const baseHeight = def.height ?? CRATE_BASE_SIZE;
+    const baseDepth = def.depth ?? CRATE_BASE_SIZE;
     const item = {
       id,
       type,
       x,
       z,
       r: def.r,
-      height: def.height,
-      topHeight: def.height,
-      width: CRATE_BASE_SIZE,
-      depth: CRATE_BASE_SIZE,
+      height: baseHeight,
+      topHeight: baseHeight,
+      width: baseWidth,
+      depth: baseDepth,
+      baseWidth,
+      baseHeight,
+      baseDepth,
       sx: 1,
       sy: 1,
       sz: 1,
@@ -816,7 +953,7 @@ async function boot() {
     return true;
   }
 
-  // ---------------------------------------------------------------- crate resize / climbing
+  // ---------------------------------------------------------------- obstacle resize / climbing
   function updateResizeOutputs(o) {
     sizeXOut.textContent = `${o.width.toFixed(2)} м`;
     sizeYOut.textContent = `${o.height.toFixed(2)} м`;
@@ -829,31 +966,51 @@ async function boot() {
   }
 
   function selectCrate(o) {
-    if (!o || o.type !== 'crate') return;
+    if (!o || !RESIZE_LIMITS[o.type]) return;
+    const limits = RESIZE_LIMITS[o.type];
+    const isWall = o.type === 'wall';
     state.selectedObstacleId = o.id;
+    if (resizeTitle) resizeTitle.textContent = isWall ? 'Размер стены' : 'Размер ящика';
+    resizePanel.setAttribute('aria-label', isWall ? 'Размер стены' : 'Размер ящика');
+    for (const input of [sizeX, sizeY, sizeZ]) {
+      input.min = String(limits.min);
+      input.max = String(limits.max);
+    }
     sizeX.value = String(o.width);
     sizeY.value = String(o.height);
     sizeZ.value = String(o.depth);
     updateResizeOutputs(o);
     resizePanel.classList.remove('hidden');
-    showHint('Ящик выбран: X / Y / Z · ступенька ≤ 0.45 м от текущей высоты', 0);
+    if (isWall) {
+      showHint('Стена выбрана: X / Y / Z до 10 м', 0);
+    } else {
+      showHint('Ящик выбран: X / Y / Z · ступенька ≤ 0.45 м от текущей высоты', 0);
+    }
   }
 
   function applyCrateSize() {
     const o = obstacles.find((x) => x.id === state.selectedObstacleId);
-    if (!o || o.type !== 'crate') return;
-    const w = clamp(parseFloat(sizeX.value) || CRATE_BASE_SIZE, 0.2, 2);
-    const h = clamp(parseFloat(sizeY.value) || CRATE_BASE_SIZE, 0.2, 2);
-    const d = clamp(parseFloat(sizeZ.value) || CRATE_BASE_SIZE, 0.2, 2);
+    if (!o || !RESIZE_LIMITS[o.type]) return;
+    const limits = RESIZE_LIMITS[o.type];
+    const baseW = o.baseWidth || CRATE_BASE_SIZE;
+    const baseH = o.baseHeight || CRATE_BASE_SIZE;
+    const baseD = o.baseDepth || CRATE_BASE_SIZE;
+    const w = clamp(parseFloat(sizeX.value) || baseW, limits.min, limits.max);
+    const h = clamp(parseFloat(sizeY.value) || baseH, limits.min, limits.max);
+    const d = clamp(parseFloat(sizeZ.value) || baseD, limits.min, limits.max);
     o.width = w;
     o.height = h;
     o.depth = d;
     o.topHeight = h;
-    o.sx = w / CRATE_BASE_SIZE;
-    o.sy = h / CRATE_BASE_SIZE;
-    o.sz = d / CRATE_BASE_SIZE;
+    o.sx = w / baseW;
+    o.sy = h / baseH;
+    o.sz = d / baseD;
     o.group.scale.set(o.sx, o.sy, o.sz);
-    o.r = Math.max(0.22, 0.62 * Math.sqrt((o.sx * o.sx + o.sz * o.sz) / 2));
+    if (o.type === 'wall') {
+      o.r = Math.max(0.22, Math.hypot(w / 2, d / 2));
+    } else {
+      o.r = Math.max(0.22, 0.62 * Math.sqrt((o.sx * o.sx + o.sz * o.sz) / 2));
+    }
     if (o.blob) o.blob.position.y = 0.011 / Math.max(0.2, o.sy);
     updateResizeOutputs(o);
     syncObstacles();
@@ -1191,6 +1348,8 @@ async function boot() {
           ahead: rel.ahead,
           right: rel.right,
           r: o.r,
+          width: o.width,
+          depth: o.depth,
           height: o.topHeight ?? o.height ?? 0,
           climbable: isReachableCrate(o, supportY),
         };
@@ -2026,7 +2185,7 @@ async function boot() {
 
   function updateObjectHint() {
     const type = state.objectType;
-    showHint(`Тап по полу: ${OBJECT_NAMES[type]} · тап по ящику — размер`, 0);
+    showHint(`Тап по полу: ${OBJECT_NAMES[type]} · тап по ящику/стене — размер`, 0);
   }
 
   function setObjectType(type) {
@@ -2104,10 +2263,10 @@ async function boot() {
     if (state.tool === 'object') {
       const hit = pickObstacle(clientX, clientY);
       if (hit) {
-        if (hit.type === 'crate') {
+        if (RESIZE_LIMITS[hit.type]) {
           selectCrate(hit);
         } else {
-          showToast('Менять размер можно только у ящика', 'info');
+          showToast('Менять размер можно только у ящика и стены', 'info');
         }
         return;
       }
@@ -2123,17 +2282,12 @@ async function boot() {
       deselectCrate();
       const type = state.objectType;
       const def = OBSTACLE_DEFS[type];
-      if (Math.hypot(p.x - core.x, p.z - core.z) < 1.5) {
+      if (!def) return;
+      if (isNearRobot(type, p.x, p.z, def)) {
         showToast('Слишком близко к роботу', 'warn');
         return;
       }
-      const overlaps = obstacles.some((o) => {
-        const dist = Math.hypot(o.x - p.x, o.z - p.z);
-        // Ящики можно ставить вплотную друг к другу — чтобы строить лестницу.
-        if (type === 'crate' && o.type === 'crate') return dist < (o.r + def.r) * 0.75;
-        return dist < o.r + def.r + 0.15;
-      });
-      if (overlaps) {
+      if (overlapsExisting(type, p.x, p.z, def)) {
         showToast('Здесь уже есть объект', 'warn');
         return;
       }
@@ -2157,7 +2311,7 @@ async function boot() {
         showToast('Слишком близко к другой цели', 'warn');
         return;
       }
-      if (obstacles.some((o) => Math.hypot(o.x - p.x, o.z - p.z) < o.r + 0.75)) {
+      if (pointBlockedByObstacle(p.x, p.z, 0.75)) {
         showToast('Цель внутри препятствия', 'warn');
         return;
       }

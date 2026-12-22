@@ -12,11 +12,11 @@ export const SYSTEM_PROMPT = `Ты — ИИ-пилот небольшой пол
 - {"type":"forward|backward","ms":N} и {"type":"left|right","ms":N} — короткие доводки, 150–2500 мс.
 - {"type":"stop","ms":300} — только когда до цели ≤ 0.95 м или цель не задана.
 
-Сцена: зелёный луч/кольцо/ромб — активная цель; оранжевые кубы — ящики; малиновые бочки — бочки; синие конусы — конусы; край — граница арены.
+Сцена: зелёный луч/кольцо/ромб — активная цель; оранжевые кубы — ящики; серые стены — стены; малиновые бочки — бочки; синие конусы — конусы; край — граница арены.
 Правила:
 1. Составь план из 2–6 БОЛЬШИХ команд (goto/face), покрывающий весь путь к цели, суммарно на 10–25 с. Не дроби путь на мелкие шаги — машинка выполнит весь план без остановок.
 2. Если на пути препятствие или стена — не тарань: выбери 1–2 промежуточные точки goto в обход с внутренней стороны арены (не у края), затем веди к цели.
-3. Ящики с пометкой «ступенька» (верх ≤ текущая высота + 0.45 м) можно переезжать; бочки, конусы и высокие ящики объезжай.
+3. Ящики с пометкой «ступенька» (верх ≤ текущая высота + 0.45 м) можно переезжать; стены, бочки, конусы и высокие ящики объезжай.
 4. Цель достигнута только при расстоянии ≤ 0.95 м. Не ставь stop, если до цели больше 1.1 м.
 5. Если цель сзади и близко или нужно отъехать от края/препятствия — используй backward или goto с reverse:true.
 6. Не выезжай за край арены: при цели у края объезжай её с внутренней стороны.
@@ -29,6 +29,7 @@ export const COMPACT_SYSTEM_PROMPT = `Ты управляешь 4WD машинк
 
 const OBSTACLE_LABELS = {
   crate: 'оранжевый ящик',
+  wall: 'серая стена',
   barrel: 'малиновая бочка',
   cone: 'синий конус',
 };
@@ -71,7 +72,10 @@ export function buildUserPrompt({ robot, arenaRadius, goal, extraGoals = 0, obst
       const label = OBSTACLE_LABELS[o.type] || 'препятствие';
       const h = Number(o.height || 0).toFixed(2);
       const pass = o.climbable ? 'можно заехать как на ступеньку' : 'блокирует';
-      lines.push(`  • ${label}: координаты (x=${Number(o.x).toFixed(2)}, z=${Number(o.z).toFixed(2)}), радиус ${Number(o.r || 0).toFixed(2)} м; расстояние ${o.distance.toFixed(2)} м (впереди ${o.ahead.toFixed(2)}, справа ${o.right.toFixed(2)}); высота ${h} м (${pass}).`);
+      const wallDims = o.type === 'wall'
+        ? `, ширина ${Number(o.width || 0).toFixed(1)} м, глубина ${Number(o.depth || 0).toFixed(1)} м`
+        : '';
+      lines.push(`  • ${label}: координаты (x=${Number(o.x).toFixed(2)}, z=${Number(o.z).toFixed(2)}), радиус ${Number(o.r || 0).toFixed(2)} м${wallDims}; расстояние ${o.distance.toFixed(2)} м (впереди ${o.ahead.toFixed(2)}, справа ${o.right.toFixed(2)}); высота ${h} м (${pass}).`);
     }
   } else {
     lines.push('- Препятствий рядом нет.');
@@ -100,7 +104,8 @@ export function buildCompactUserPrompt({ robot, goal, obstacles = [], sensors, f
     const list = obstacles.slice(0, 4).map((o) => {
       const label = OBSTACLE_LABELS[o.type] || 'препятствие';
       const tag = o.climbable ? '[ступенька]' : '[блок]';
-      return `${label} (x=${Number(o.x).toFixed(1)}, z=${Number(o.z).toFixed(1)}, r=${Number(o.r || 0).toFixed(1)}) ${o.distance.toFixed(1)}м ${tag}`;
+      const dims = o.type === 'wall' ? ` w=${Number(o.width || 0).toFixed(1)} d=${Number(o.depth || 0).toFixed(1)}` : '';
+      return `${label} (x=${Number(o.x).toFixed(1)}, z=${Number(o.z).toFixed(1)}, r=${Number(o.r || 0).toFixed(1)}${dims}) ${o.distance.toFixed(1)}м ${tag}`;
     });
     lines.push(`Препятствия: ${list.join('; ')}.`);
   }
@@ -202,12 +207,17 @@ async function httpError(res) {
   } catch {
     // not json
   }
+  const wasHtml = /<\s*(?:!doctype|html|head|body)\b/i.test(String(body || '')) || /text\/html/i.test(res.headers.get('content-type') || '');
   msg = String(msg || res.statusText || 'ошибка').replace(/\s+/g, ' ').trim();
+  if (wasHtml) msg = '';
   if (upstream && !msg.includes(upstream)) {
     msg += ` (${provider ? `${provider}: ` : ''}${upstream})`;
   }
   msg = msg.slice(0, 420);
-  const err = new Error(`HTTP ${res.status}: ${msg}`);
+  const hint = wasHtml
+    ? 'сервер вернул HTML вместо JSON — проверьте URL эндпоинта/прокси (на GitHub Pages локальный /proxy недоступен)'
+    : '';
+  const err = new Error(`HTTP ${res.status}${msg ? `: ${msg}` : ''}${hint ? ` (${hint})` : ''}`);
   err.status = res.status;
   err.code = String(code || '');
   err.provider = provider;
