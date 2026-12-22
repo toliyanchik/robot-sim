@@ -46,6 +46,16 @@ func writeProxyError(w http.ResponseWriter, status int, msg string) {
 }
 
 func handleProxy(w http.ResponseWriter, r *http.Request) {
+	// CORS нужен, если статический фронтенд (например, GitHub Pages) обращается
+	// к отдельно развёрнутому Go-прокси с другого origin.
+	origin := r.Header.Get("Origin")
+	if origin != "" {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Add("Vary", "Origin")
+	}
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, Accept-Language, X-Api-Key, HTTP-Referer, X-Title")
+	w.Header().Set("Access-Control-Expose-Headers", "Retry-After, Content-Type")
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return

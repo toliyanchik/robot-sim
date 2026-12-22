@@ -34,6 +34,7 @@ const DEFAULT_SETTINGS = {
   intervalMs: 1000,
   frames: 1,
   useProxy: false,
+  proxyBase: '',
 };
 
 const OBJECT_NAMES = {
@@ -74,6 +75,7 @@ function saveSettingsToCookies(data) {
   writeCookie('rv_interval', data.intervalMs);
   writeCookie('rv_frames', data.frames);
   writeCookie('rv_use_proxy', data.useProxy ? '1' : '0');
+  writeCookie('rv_proxy_base', data.proxyBase || '');
   try {
     localStorage.removeItem(STORAGE_KEY);
   } catch {
@@ -110,6 +112,7 @@ function loadStoredSettings() {
       intervalMs: readCookie('rv_interval') ?? DEFAULT_SETTINGS.intervalMs,
       frames: readCookie('rv_frames') ?? DEFAULT_SETTINGS.frames,
       useProxy: readCookie('rv_use_proxy') === '1',
+      proxyBase: readCookie('rv_proxy_base') ?? '',
     });
   }
   if (legacy) {
@@ -135,6 +138,7 @@ function sanitizeSettings(s) {
     intervalMs: clamp(Math.round(Number(s.intervalMs) || 1000), 800, 15000),
     frames: clamp(Math.round(Number(s.frames) || 1), 1, 3),
     useProxy,
+    proxyBase: String(s.proxyBase ?? '').trim(),
   };
 }
 
@@ -210,6 +214,7 @@ async function boot() {
   const inApiKey = $('#inApiKey');
   const inModel = $('#inModel');
   const inUseProxy = $('#inUseProxy');
+  const inProxyBase = $('#inProxyBase');
   const inInterval = $('#inInterval');
   const inFrames = $('#inFrames');
   const testResult = $('#testResult');
@@ -1857,6 +1862,7 @@ async function boot() {
     btnShowKey.dataset.shown = 'false';
     inModel.value = settings.model;
     if (inUseProxy) inUseProxy.checked = !!settings.useProxy;
+    if (inProxyBase) inProxyBase.value = settings.proxyBase || '';
     inInterval.value = String(settings.intervalMs);
     inFrames.value = String(settings.frames);
     testResult.textContent = '';
@@ -1871,6 +1877,7 @@ async function boot() {
       intervalMs: clamp(Math.round(Number(inInterval.value) || 600), 300, 15000),
       frames: clamp(Math.round(Number(inFrames.value) || 2), 1, 3),
       useProxy: !!(inUseProxy && inUseProxy.checked),
+      proxyBase: inProxyBase ? inProxyBase.value.trim() : '',
     };
   }
 
@@ -1888,6 +1895,10 @@ async function boot() {
     if (!next.model) {
       setTestResult('Укажите модель (vision)', 'error');
       showToast('Укажите модель', 'warn');
+      return false;
+    }
+    if (next.useProxy && next.proxyBase && !/^(https?:\/\/|\/)/i.test(next.proxyBase)) {
+      setTestResult('URL прокси должен начинаться с http://, https:// или /', 'error');
       return false;
     }
     settings = sanitizeSettings(next);
