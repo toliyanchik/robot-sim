@@ -1,0 +1,7 @@
+node_modules/
+bin/
+preview.log
+preview.pid
+.env
+.env.*
+server.log
