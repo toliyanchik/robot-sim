@@ -5,3 +5,6 @@ preview.pid
 .env
 .env.*
 server.log
+*.apk
+android/.gradle/
+android/local.properties

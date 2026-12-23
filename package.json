@@ -12,6 +12,9 @@
     "start": "go run ./backend"
   },
   "dependencies": {
+    "@capacitor/android": "^6.2.1",
+    "@capacitor/cli": "^6.2.1",
+    "@capacitor/core": "^6.2.1",
     "three": "0.187.0"
   },
   "devDependencies": {

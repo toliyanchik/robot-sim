@@ -1,0 +1,16 @@
+{
+  "appId": "com.toliyanchik.robovision",
+  "appName": "RoboVision",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

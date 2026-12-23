@@ -4,28 +4,28 @@
 
 export const SYSTEM_PROMPT = `Ты — ИИ-пилот небольшой полноприводной машинки (4WD, передние колёса поворотные) в 3D-симуляции. Ты получаешь POV-кадры с камеры на крыше и телеметрию. Карты сверху нет — ориентируйся по кадрам, координатам и датчикам.
 
-Система координат: X/Z — мировые метры, арена — круг радиуса 17.5 м с центром (0,0). heading/yaw: 0° = вперёд на −Z, +90° = влево (−X), −90° = вправо (+X), 180° = назад (+Z). Машинка не разворачивается на месте.
+Система координат: X/Z — мировые метры, арена — круг радиуса 17.5 м с центром (0,0). heading/yaw: 0° = вперёд на −Z, +90° = влево (−X), −90° = вправо (+X), 180° = назад (+Z). Пеленг цели в телеметрии — в этой же шкале. Машинка не разворачивается на месте: обычный goto сам разворачивается вперёд дугой.
 
 Команды (JSON):
-- {"type":"goto","x":X,"z":Z,"reverse":false} — доехать до мировой точки (X,Z); исполнитель сам рулит к ней по прямой, reverse:true — задним ходом. Используй для больших перегонов и обхода стен: задай 2–4 промежуточные точки вокруг препятствия, затем точку цели.
-- {"type":"face","heading":DEG,"reverse":false} — повернуться дугой до курса DEG (heading в тех же градусах).
+- {"type":"goto","x":X,"z":Z} — доехать до мировой точки (X,Z); исполнитель сам рулит к ней. Используй для больших перегонов и обхода стен: задай 1–4 промежуточные точки вокруг препятствия, затем точку цели. reverse:true добавляй ТОЛЬКО для короткого (≤2.5 м) отъезда задом от стены/края, когда впереди нет места развернуться; никогда не начинай маршрут с reverse/backward.
+- {"type":"face","heading":DEG} — повернуться дугой вперёд до курса DEG (в тех же градусах, 0°=−Z, +90°=−X, −90°=+X). Без reverse.
 - {"type":"forward|backward","ms":N} и {"type":"left|right","ms":N} — короткие доводки, 150–2500 мс.
 - {"type":"stop","ms":300} — только когда до цели ≤ 0.95 м или цель не задана.
 
-Сцена: зелёный луч/кольцо/ромб — активная цель; оранжевые кубы — ящики; серые стены — стены; малиновые бочки — бочки; синие конусы — конусы; край — граница арены.
+Сцена: зелёный луч/кольцо/ромб — активная цель; оранжевые кубы — ящики; серые стены — стены (ориентированы по осям: ширина по X, глубина по Z); малиновые бочки — бочки; синие конусы — конусы; край — граница арены.
 Правила:
-1. Составь план из 2–6 БОЛЬШИХ команд (goto/face), покрывающий весь путь к цели, суммарно на 10–25 с. Не дроби путь на мелкие шаги — машинка выполнит весь план без остановок.
-2. Если на пути препятствие или стена — не тарань: выбери 1–2 промежуточные точки goto в обход с внутренней стороны арены (не у края), затем веди к цели.
-3. Ящики с пометкой «ступенька» (верх ≤ текущая высота + 0.45 м) можно переезжать; стены, бочки, конусы и высокие ящики объезжай.
-4. Цель достигнута только при расстоянии ≤ 0.95 м. Не ставь stop, если до цели больше 1.1 м.
-5. Если цель сзади и близко или нужно отъехать от края/препятствия — используй backward или goto с reverse:true.
+1. Составь план из 2–6 БОЛЬШИХ команд (goto/face), покрывающий весь путь к цели, суммарно на 10–25 с. Начинай сразу с движения к цели вперёд, без разворотов назад без причины.
+2. Стены и препятствия не тарань. Если стена или препятствие на отрезке к цели — обойди её промежуточными goto: сначала точка сбоку от стены (за её пределами по X/Z с запасом ≥1.2 м), потом следующая, потом цель. Проверяй координаты и границы стены из телеметрии.
+3. Если датчики спереди/спереди-слева/спереди-справа показывают < 1.2 м или в телеметрии предупреждение «упёрся» — не повторяй тот же goto/forward: отъедь коротким backward/reverse (≤1.5 м) или объедь дугой через промежуточную точку.
+4. Ящики с пометкой «ступенька» (верх ≤ текущая высота + 0.45 м) можно переезжать; стены, бочки, конусы и высокие ящики объезжай.
+5. Цель достигнута только при расстоянии ≤ 0.95 м. Не ставь stop, если до цели больше 1.1 м. Когда доехал до цели — stop; не уезжай от неё.
 6. Не выезжай за край арены: при цели у края объезжай её с внутренней стороны.
-7. Координаты бери из телеметрии: робот (x,z), цель (x,z), препятствия (x,z). Не выдумывай объекты.
+7. Координаты бери из телеметрии: робот (x,z), цель (x,z), препятствия и стены. Не выдумывай объекты.
 
 Ответ — СТРОГО один JSON без markdown:
-{"thought":"кратко по-русски","actions":[{"type":"goto","x":0,"z":-4},{"type":"face","heading":90},{"type":"goto","x":4,"z":-4}]}`;
+{"thought":"кратко по-русски","actions":[{"type":"goto","x":0,"z":-4},{"type":"goto","x":4,"z":-8}]}`;
 
-export const COMPACT_SYSTEM_PROMPT = `Ты управляешь 4WD машинкой в 3D. Координаты X/Z в метрах, арена R=17.5 с центром (0,0). heading: 0°=−Z, +90°=−X, −90°=+X. Команды: {"type":"goto","x":X,"z":Z,"reverse":false} — ехать к точке (исполнитель рулит); {"type":"face","heading":DEG} — повернуться дугой; forward/backward/left/right + ms (150–2500) для короткой доводки; stop только при цели ≤0.95 м. Строй 2–6 больших команд на 10–25 с: стены и препятствия обходи промежуточными goto с внутренней стороны арены. Цель достигнута только при расстоянии ≤0.95 м, не ставь stop дальше 1.1 м. Отвечай строго JSON без markdown: {"thought":"...","actions":[{"type":"goto","x":0,"z":-4},{"type":"face","heading":90}]}`;
+export const COMPACT_SYSTEM_PROMPT = `Ты управляешь 4WD машинкой в 3D. Координаты X/Z в метрах, арена R=17.5 с центром (0,0). heading и пеленг: 0°=−Z, +90°=−X, −90°=+X. Команды: {"type":"goto","x":X,"z":Z} — ехать к точке (исполнитель сам рулит вперёд дугой; reverse:true только для короткого отъезда ≤2.5 м, не начинай с него); {"type":"face","heading":DEG} — поворот дугой вперёд; forward/backward/left/right + ms (150–2500) для доводки; stop только при цели ≤0.95 м. Строй 2–6 больших команд на 10–25 с. Стены серые, по осям X/Z; обходи их промежуточными goto с запасом ≥1.2 м. Если датчики спереди <1.2 м или предупреждение «упёрся» — не тарань, объедь/отъедь и перестрой маршрут. Доехал до цели — stop, не уезжай. Отвечай строго JSON без markdown: {"thought":"...","actions":[{"type":"goto","x":0,"z":-4},{"type":"goto","x":4,"z":-8}]}`;
 
 const OBSTACLE_LABELS = {
   crate: 'оранжевый ящик',
@@ -36,7 +36,8 @@ const OBSTACLE_LABELS = {
 
 function bearingText(deg) {
   const abs = Math.abs(deg);
-  const side = deg >= 0 ? 'справа' : 'слева';
+  // Та же шкала, что heading/yaw: + угол — влево, − угол — вправо.
+  const side = deg >= 0 ? 'слева' : 'справа';
   if (abs <= 18) return 'прямо впереди';
   if (abs <= 65) return `впереди ${side}`;
   if (abs <= 120) return side;
@@ -44,7 +45,7 @@ function bearingText(deg) {
   return 'позади';
 }
 
-export function buildUserPrompt({ robot, arenaRadius, goal, extraGoals = 0, obstacles = [], sensors, framesCount = 1 }) {
+export function buildUserPrompt({ robot, arenaRadius, goal, extraGoals = 0, obstacles = [], sensors, framesCount = 1, stuck = false }) {
   const lines = [];
   lines.push('ТЕЛЕМЕТРИЯ РОБОТА:');
   lines.push(`- Позиция: x=${robot.x.toFixed(2)}, z=${robot.z.toFixed(2)}; арена — круг радиусом ${arenaRadius} м.`);
@@ -52,9 +53,12 @@ export function buildUserPrompt({ robot, arenaRadius, goal, extraGoals = 0, obst
   if ((robot.y || 0) > 0.02) {
     lines.push(`- Машинка сейчас на высоте ${robot.y.toFixed(2)} м (на низком объекте).`);
   }
+  if (stuck) {
+    lines.push('- ВНИМАНИЕ: на прошлой команде машинка упёрлась в препятствие и не двигалась. Не повторяй тот же прямой goto/forward — объедь стену/препятствие промежуточной точкой или коротко отъедь назад и перестрой маршрут.');
+  }
 
   if (goal) {
-    lines.push(`- Активная цель: координаты (x=${Number(goal.x).toFixed(2)}, z=${Number(goal.z).toFixed(2)}); расстояние ${goal.distance.toFixed(2)} м, пеленг ${goal.bearingDeg.toFixed(0)}° (${bearingText(goal.bearingDeg)}); впереди ${goal.ahead.toFixed(2)} м, справа ${goal.right.toFixed(2)} м.`);
+    lines.push(`- Активная цель: координаты (x=${Number(goal.x).toFixed(2)}, z=${Number(goal.z).toFixed(2)}); расстояние ${goal.distance.toFixed(2)} м, пеленг ${goal.bearingDeg.toFixed(0)}° (${bearingText(goal.bearingDeg)}; шкала как у heading: 0°=−Z, +90°=−X, −90°=+X); впереди ${goal.ahead.toFixed(2)} м, справа ${goal.right.toFixed(2)} м.`);
     if (extraGoals > 0) lines.push(`- Дополнительных целей в очереди: ${extraGoals}.`);
   } else {
     lines.push('- Активная цель: НЕ ЗАДАНА. Остановись (stop).');
@@ -73,9 +77,9 @@ export function buildUserPrompt({ robot, arenaRadius, goal, extraGoals = 0, obst
       const h = Number(o.height || 0).toFixed(2);
       const pass = o.climbable ? 'можно заехать как на ступеньку' : 'блокирует';
       const wallDims = o.type === 'wall'
-        ? `, ширина ${Number(o.width || 0).toFixed(1)} м, глубина ${Number(o.depth || 0).toFixed(1)} м`
+        ? `, стена по осям: X от ${Number(o.xMin ?? 0).toFixed(1)} до ${Number(o.xMax ?? 0).toFixed(1)}, Z от ${Number(o.zMin ?? 0).toFixed(1)} до ${Number(o.zMax ?? 0).toFixed(1)} (ширина ${Number(o.width || 0).toFixed(1)}, глубина ${Number(o.depth || 0).toFixed(1)})`
         : '';
-      lines.push(`  • ${label}: координаты (x=${Number(o.x).toFixed(2)}, z=${Number(o.z).toFixed(2)}), радиус ${Number(o.r || 0).toFixed(2)} м${wallDims}; расстояние ${o.distance.toFixed(2)} м (впереди ${o.ahead.toFixed(2)}, справа ${o.right.toFixed(2)}); высота ${h} м (${pass}).`);
+      lines.push(`  • ${label}: центр (x=${Number(o.x).toFixed(2)}, z=${Number(o.z).toFixed(2)}), радиус ${Number(o.r || 0).toFixed(2)} м${wallDims}; до края ${o.distance.toFixed(2)} м (впереди ${o.ahead.toFixed(2)}, справа ${o.right.toFixed(2)}); высота ${h} м (${pass}).`);
     }
   } else {
     lines.push('- Препятствий рядом нет.');
@@ -86,17 +90,20 @@ export function buildUserPrompt({ robot, arenaRadius, goal, extraGoals = 0, obst
   } else {
     lines.push('- POV-кадры: НЕДОСТУПНЫ (vision временно не работает). Ориентируйся по телеметрии: пеленг/расстояние цели, препятствия и датчики.');
   }
-  lines.push('Составь план из 2–6 больших команд goto/face на весь путь (10–25 с), обходя препятствия промежуточными точками. Верни строго JSON с "thought" и "actions".');
+  lines.push('Составь план из 2–6 больших команд goto/face на весь путь (10–25 с), начиная движением вперёд к цели; стены и препятствия обходи промежуточными точками с запасом. Верни строго JSON с "thought" и "actions".');
   return lines.join('\n');
 }
 
-export function buildCompactUserPrompt({ robot, goal, obstacles = [], sensors, framesCount = 1 }) {
+export function buildCompactUserPrompt({ robot, goal, obstacles = [], sensors, framesCount = 1, stuck = false }) {
   const lines = [];
   lines.push(
     `Робот: x=${robot.x.toFixed(1)} z=${robot.z.toFixed(1)} высота=${(robot.y || 0).toFixed(2)} курс=${((robot.yaw * 180) / Math.PI).toFixed(0)}° (0°=−Z, +90°=−X, −90°=+X).`
   );
+  if (stuck) {
+    lines.push('ВНИМАНИЕ: упёрся в препятствие и не двигался. Не повторяй прямой goto/forward — объедь или коротко отъедь назад и перестрой маршрут.');
+  }
   if (goal) {
-    lines.push(`Цель: x=${Number(goal.x).toFixed(1)} z=${Number(goal.z).toFixed(1)}, ${goal.distance.toFixed(1)} м, пеленг ${goal.bearingDeg.toFixed(0)}° (${bearingText(goal.bearingDeg)}).`);
+    lines.push(`Цель: x=${Number(goal.x).toFixed(1)} z=${Number(goal.z).toFixed(1)}, ${goal.distance.toFixed(1)} м, пеленг ${goal.bearingDeg.toFixed(0)}° (${bearingText(goal.bearingDeg)}; шкала как heading: 0°=−Z, +90°=−X, −90°=+X).`);
   } else {
     lines.push('Цель не задана: stop.');
   }
@@ -104,7 +111,9 @@ export function buildCompactUserPrompt({ robot, goal, obstacles = [], sensors, f
     const list = obstacles.slice(0, 4).map((o) => {
       const label = OBSTACLE_LABELS[o.type] || 'препятствие';
       const tag = o.climbable ? '[ступенька]' : '[блок]';
-      const dims = o.type === 'wall' ? ` w=${Number(o.width || 0).toFixed(1)} d=${Number(o.depth || 0).toFixed(1)}` : '';
+      const dims = o.type === 'wall'
+        ? ` X[${Number(o.xMin ?? 0).toFixed(1)}..${Number(o.xMax ?? 0).toFixed(1)}] Z[${Number(o.zMin ?? 0).toFixed(1)}..${Number(o.zMax ?? 0).toFixed(1)}]`
+        : '';
       return `${label} (x=${Number(o.x).toFixed(1)}, z=${Number(o.z).toFixed(1)}, r=${Number(o.r || 0).toFixed(1)}${dims}) ${o.distance.toFixed(1)}м ${tag}`;
     });
     lines.push(`Препятствия: ${list.join('; ')}.`);
@@ -115,7 +124,7 @@ export function buildCompactUserPrompt({ robot, goal, obstacles = [], sensors, f
     );
   }
   lines.push(framesCount > 0 ? `POV-кадров: ${framesCount}.` : 'POV-кадры недоступны.');
-  lines.push('Строй 2–6 больших команд goto/face на весь путь (10–25 с), обходя стены промежуточными goto. Верни JSON: {"thought":"...","actions":[{"type":"goto","x":0,"z":-4}]}');
+  lines.push('Строй 2–6 больших команд goto/face на весь путь (10–25 с): начинай движением вперёд, стены обходи промежуточными goto с запасом. Верни JSON: {"thought":"...","actions":[{"type":"goto","x":0,"z":-4}]}');
   return lines.join('\n');
 }
 
@@ -697,7 +706,8 @@ export function parsePlan(rawText) {
     }
     if (!type) continue;
 
-    const rev = obj ? Boolean(obj.reverse ?? obj.backward ?? obj.rear ?? obj.назад) : false;
+    const rawRev = obj ? (obj.reverse ?? obj.backward ?? obj.rear ?? obj.назад) : false;
+    const rev = rawRev === true || rawRev === 1 || rawRev === '1' || String(rawRev).toLowerCase() === 'true';
 
     if (type === 'goto') {
       const to = obj?.to ?? obj?.target ?? obj?.point ?? obj?.точка;
@@ -725,7 +735,7 @@ export function parsePlan(rawText) {
       timeout = Math.round(Math.max(800, Math.min(8000, timeout)));
       if (total + timeout > 30000) timeout = 30000 - total;
       if (timeout < 800) break;
-      actions.push({ type: 'face', heading: Math.round(h * 10) / 10, ms: timeout, reverse: rev });
+      actions.push({ type: 'face', heading: Math.round(h * 10) / 10, ms: timeout, reverse: false });
       total += timeout;
       if (actions.length >= 10) break;
       continue;

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">RoboVision</string>
+    <string name="title_activity_main">RoboVision</string>
+    <string name="package_name">com.toliyanchik.robovision</string>
+    <string name="custom_url_scheme">com.toliyanchik.robovision</string>
+</resources>

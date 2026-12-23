@@ -211,3 +211,15 @@ robot-sim/
 Go-сервер не содержит ключей и не читает конфиги с ключами. WASM-ядро оставлено на C
 (сборка ~4 КБ) ради производительности на слабых телефонах: Go WASM-рантайм добавил бы
 мегабайты и лишнюю нагрузку.
+
+
+## Android APK (GitHub Actions)
+
+Приложение собирается как нативная обёртка Capacitor (WebView) в GitHub Actions:
+`.github/workflows/android.yml` (Node 22, Java 17, Android SDK 34).
+
+- Запуск: push в `main` или вручную в Actions → **Android APK** → Run workflow.
+- Результат: артефакт `RoboVision-android` в запуске и APK в релизе
+  `android-latest` (раздел Releases), файл `RoboVision-android.apk`.
+- В Android-сборке включён `CapacitorHttp`: запросы к API идут через нативный HTTP
+  и не упираются в CORS, поэтому CORS-прокси в приложении не нужен.

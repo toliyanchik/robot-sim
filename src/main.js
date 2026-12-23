@@ -280,6 +280,8 @@ async function boot() {
     visionFallbackNoticed: false,
     autoModelTried: false,
     telemetryMode: false,
+    stuckNotice: false,
+    lastStuckNoticeAt: -1e9,
     visionBlockedUntil: 0,
     visionRetryDelayMs: 30000,
     telemetryNoticeShown: false,
@@ -1185,6 +1187,7 @@ async function boot() {
     if (state.mode === 'ai') {
       cancelAI();
       state.actionQueue.length = 0;
+      state.stuckNotice = false;
       state.nextDecisionAt = 0;
       if (!goals.length) {
         setStatus('Цель не задана — поставьте цель', 'idle');
@@ -1330,17 +1333,33 @@ async function boot() {
         distance,
         ahead: rel.ahead,
         right: rel.right,
-        bearingDeg: (Math.atan2(rel.right, rel.ahead) * 180) / Math.PI,
+        // Пеленг в той же шкале, что yaw/heading: + угол — влево (−X), − угол — вправо (+X).
+        bearingDeg: (Math.atan2(-rel.right, rel.ahead) * 180) / Math.PI,
       };
     }
 
     const obstaclesNear = obstacles
       .map((o) => {
-        const dx = o.x - core.x;
-        const dz = o.z - core.z;
-        const distance = Math.hypot(dx, dz);
-        const rel = toRobotFrame(dx, dz, core.yaw);
-        return {
+        let nearX = o.x;
+        let nearZ = o.z;
+        if (o.type === 'wall') {
+          const rot = o.group?.rotation?.y || 0;
+          const c = Math.cos(rot);
+          const sn = Math.sin(rot);
+          const dx0 = core.x - o.x;
+          const dz0 = core.z - o.z;
+          const lx = dx0 * c - dz0 * sn;
+          const lz = dx0 * sn + dz0 * c;
+          const cx = clamp(lx, -o.width / 2, o.width / 2);
+          const cz = clamp(lz, -o.depth / 2, o.depth / 2);
+          nearX = o.x + cx * c + cz * sn;
+          nearZ = o.z - cx * sn + cz * c;
+        }
+        const ndx = nearX - core.x;
+        const ndz = nearZ - core.z;
+        const distance = Math.hypot(ndx, ndz);
+        const rel = toRobotFrame(ndx, ndz, core.yaw);
+        const item = {
           type: o.type,
           x: o.x,
           z: o.z,
@@ -1353,6 +1372,27 @@ async function boot() {
           height: o.topHeight ?? o.height ?? 0,
           climbable: isReachableCrate(o, supportY),
         };
+        if (o.type === 'wall') {
+          const rot = o.group?.rotation?.y || 0;
+          const c = Math.cos(rot);
+          const sn = Math.sin(rot);
+          const hw = o.width / 2;
+          const hd = o.depth / 2;
+          let xMin = Infinity, xMax = -Infinity, zMin = Infinity, zMax = -Infinity;
+          for (const [lx, lz] of [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]]) {
+            const wx = o.x + lx * c + lz * sn;
+            const wz = o.z - lx * sn + lz * c;
+            if (wx < xMin) xMin = wx;
+            if (wx > xMax) xMax = wx;
+            if (wz < zMin) zMin = wz;
+            if (wz > zMax) zMax = wz;
+          }
+          item.xMin = xMin;
+          item.xMax = xMax;
+          item.zMin = zMin;
+          item.zMax = zMax;
+        }
+        return item;
       })
       .filter((o) => o.distance <= 14)
       .sort((a, b) => a.distance - b.distance)
@@ -1366,6 +1406,7 @@ async function boot() {
       obstacles: obstaclesNear,
       sensors,
       framesCount,
+      stuck: !!state.stuckNotice,
     };
   }
 
@@ -1463,6 +1504,7 @@ async function boot() {
 
   function applyPlanFromAI(plan, opts = {}) {
     state.pendingPlan = null;
+    state.stuckNotice = false;
     state.actionQueue = plan.actions.map((a) => {
       const ms = Number.isFinite(Number(a.ms)) && Number(a.ms) > 0 ? Number(a.ms) : (a.type === 'goto' ? 6000 : a.type === 'face' ? 3000 : 300);
       return { ...a, remaining: ms / 1000 };
@@ -1750,12 +1792,22 @@ async function boot() {
 
   function executeActionControl(action) {
     if (action.type === 'goto') {
+      // Как только активная цель в радиусе достижения — тормозим, чтобы не проскочить и не уехать.
+      if (goals.length) {
+        const g = goals[0];
+        if (Math.hypot(g.x - core.x, g.z - core.z) <= GOAL_REACH_RADIUS) {
+          return { throttle: 0, turn: 0, done: true };
+        }
+      }
       const dx = action.x - core.x;
       const dz = action.z - core.z;
       const dist = Math.hypot(dx, dz);
       if (dist <= 0.55) return { throttle: 0, turn: 0, done: true };
       const rel = toRobotFrame(dx, dz, core.yaw);
-      const reverse = !!action.reverse;
+      // Задний ход принимаем только для короткого отъезда от препятствия/края,
+      // когда цель сзади. Иначе едем вперёд дугой — без «беспричинных» разворотов назад.
+      let reverse = !!action.reverse;
+      if (reverse && (dist > 2.5 || rel.ahead > 0.2)) reverse = false;
       const tRight = reverse ? -rel.right : rel.right;
       const tAhead = reverse ? -rel.ahead : rel.ahead;
       const tb = Math.atan2(tRight, tAhead);
@@ -1774,9 +1826,9 @@ async function boot() {
       while (delta > Math.PI) delta -= Math.PI * 2;
       while (delta < -Math.PI) delta += Math.PI * 2;
       if (Math.abs(delta) <= 0.1) return { throttle: 0, turn: 0, done: true };
-      const reverse = !!action.reverse;
-      const turn = reverse ? (delta > 0 ? 1 : -1) : (delta < 0 ? 1 : -1);
-      return { throttle: reverse ? -0.45 : 0.55, turn, done: false };
+      // Поворот всегда дугой вперёд — без заднего хода.
+      const turn = delta < 0 ? 1 : -1;
+      return { throttle: 0.55, turn, done: false };
     }
 
     let throttle = 0;
@@ -1798,9 +1850,23 @@ async function boot() {
         if (pending.wasTelemetry) showToast('POV-кадры снова работают', 'success');
       } else {
         setStatus('ИИ: думает…', 'thinking');
+        state.nextDecisionAt = 0;
       }
     }
     return { throttle: input.done ? 0 : input.throttle, turn: input.done ? 0 : input.turn };
+  }
+
+  function handleAIStuck() {
+    const now = performance.now();
+    state.stuckNotice = true;
+    cancelAI();
+    state.actionQueue.length = 0;
+    state.nextDecisionAt = 0;
+    setStatus('ИИ: препятствие — перестраиваю…', 'thinking');
+    if (now - state.lastStuckNoticeAt > 2500) {
+      state.lastStuckNoticeAt = now;
+      showToast('ИИ упёрся в препятствие — перестраивает маршрут', 'warn');
+    }
   }
 
   function updateAI(dt) {
@@ -1814,16 +1880,27 @@ async function boot() {
     const now = performance.now();
 
     if (state.actionQueue.length) {
-      // Подгружаем следующий большой план заранее, чтобы не останавливаться между планами.
-      if (!state.pendingPlan && !state.aiBusy && now >= state.nextDecisionAt && state.rateLimitedUntil <= now) {
-        const remainingEst = state.actionQueue.reduce((sum, a) => sum + estimateActionRemaining(a), 0);
-        const lead = clamp((Number(state.lastAiLatencyMs) || 1800) / 1000 + 0.8, 1.5, 8);
-        if (remainingEst <= lead) requestDecision({ prefetch: true });
-      }
-
+      // Не делаем prefetch со старыми координатами: план, построенный 2–8 секунд назад,
+      // устаревает, и машинка может развернуться назад к уже пройденной точке.
+      // Следующий план запрашиваем сразу после завершения текущей очереди — от текущей позиции.
       const action = state.actionQueue[0];
       action.remaining -= dt;
       const input = executeActionControl(action);
+
+      // Детектор «упёрся»: едем, но за 0.9 с почти не сдвинулись с места.
+      if (!action.progress) {
+        action.progress = { x: core.x, z: core.z, t: now };
+      } else if (now - action.progress.t >= 900) {
+        const moved = Math.hypot(core.x - action.progress.x, core.z - action.progress.z);
+        if (Math.abs(input.throttle) > 0.15 && moved < 0.12) {
+          handleAIStuck();
+          return { throttle: 0, turn: 0 };
+        }
+        action.progress.x = core.x;
+        action.progress.z = core.z;
+        action.progress.t = now;
+      }
+
       if (input.done || action.remaining <= 0) {
         return finishCurrentAction(input);
       }
@@ -1974,6 +2051,7 @@ async function boot() {
     } else {
       cancelAI();
       state.actionQueue.length = 0;
+      state.stuckNotice = false;
       state.nextDecisionAt = 0;
       state.visionFallbackNoticed = false;
       state.autoModelTried = false;
