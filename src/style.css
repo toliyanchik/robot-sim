@@ -22,6 +22,20 @@
   --safe-right: 0px;
 }
 
+/* Аналог clamp() через media-запросы для старых WebView. */
+@media (min-width: 326px) {
+  :root {
+    --pad-size: 16vw;
+    --pov-size: 17vw;
+  }
+}
+@media (min-width: 438px) {
+  :root {
+    --pad-size: 70px;
+    --pov-size: 74px;
+  }
+}
+
 @supports (width: clamp(1px, 2vw, 3px)) {
   :root {
     --pad-size: clamp(52px, 16vw, 70px);
@@ -634,7 +648,10 @@ button:focus-visible {
   z-index: 22;
   bottom: calc(var(--safe-bottom) + 14px);
   display: none;
-  gap: 8px;
+}
+
+.pad .pad-btn + .pad-btn {
+  margin-left: 8px;
 }
 
 #app[data-mode='manual'] .pad {
@@ -965,6 +982,8 @@ button:focus-visible {
 .modal-body {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 14px 18px 6px;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
@@ -1866,9 +1885,6 @@ button:focus-visible {
   .mode-switch button + button {
     margin-left: 2px;
   }
-  .pad .pad-btn + .pad-btn {
-    margin-left: 8px;
-  }
 }
 
 /* Отступы в настройках без flex-gap (Android 8.1 / старые WebView). */
@@ -1886,4 +1902,60 @@ button:focus-visible {
 }
 .proxy-toggle input {
   margin-right: 8px;
+}
+
+/* ------------------------------------------------------------------ настройки в горизонтальной ориентации */
+@media (orientation: landscape) and (max-height: 600px) {
+  .modal {
+    padding: 6px;
+  }
+  .modal-card {
+    width: 100%;
+    max-width: 560px;
+    max-height: calc(100% - 12px);
+  }
+  .modal-head {
+    flex: none;
+    padding: 8px 14px 6px;
+  }
+  .modal-head h2 {
+    font-size: 15px;
+  }
+  .close-btn {
+    width: 28px;
+    height: 28px;
+  }
+  .modal-body {
+    padding: 8px 14px 4px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .modal-body > * + * {
+    margin-top: 7px;
+  }
+  .field > * + * {
+    margin-top: 3px;
+  }
+  .field input,
+  .field select {
+    height: 36px;
+    font-size: 14px;
+  }
+  .mini-btn {
+    width: 36px;
+    height: 36px;
+  }
+  .modal-actions {
+    flex: none;
+    padding: 8px 14px 10px;
+  }
+  .btn {
+    height: 36px;
+  }
+  .pad {
+    bottom: calc(var(--safe-bottom) + 8px);
+  }
+  .center-controls {
+    bottom: calc(var(--safe-bottom) + 8px);
+  }
 }
