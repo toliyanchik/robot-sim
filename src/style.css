@@ -2028,7 +2028,6 @@ button:focus-visible {
 .fs-cta-close > .ico,
 .resize-head button > .ico,
 .brand-mark > .ico {
-  display: block;
   margin: 0;
   padding: 0;
   position: static;
@@ -2043,4 +2042,15 @@ button:focus-visible {
 .resize-head button {
   padding: 0;
   line-height: 0;
+}
+
+/* Переключатель показа API-ключа: строго одна иконка за раз. */
+#btnShowKey .key-eye-off {
+  display: none;
+}
+#btnShowKey[data-shown='true'] .key-eye {
+  display: none;
+}
+#btnShowKey[data-shown='true'] .key-eye-off {
+  display: block;
 }
