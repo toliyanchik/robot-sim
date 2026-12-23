@@ -59,11 +59,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk RoboVision-android.apk
-          if gh release view android-latest >/dev/null 2>&1; then
-            gh release upload android-latest RoboVision-android.apk --clobber
-          else
-            gh release create android-latest RoboVision-android.apk \
-              --title "RoboVision Android (latest)" \
-              --notes "Debug APK, commit ${GITHUB_SHA}" \
-              --latest
-          fi
+          # Пересоздаём релиз, чтобы дата публикации на GitHub совпадала со временем сборки
+          # (при clobber-загрузке GitHub показывает старую дату создания релиза).
+          gh release delete android-latest --yes --cleanup-tag >/dev/null 2>&1 || true
+          gh release create android-latest RoboVision-android.apk \
+            --title "RoboVision Android (latest)" \
+            --notes "Debug APK, commit ${GITHUB_SHA}" \
+            --latest
