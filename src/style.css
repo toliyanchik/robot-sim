@@ -103,13 +103,16 @@ button {
   color: inherit;
   font-family: inherit;
   cursor: pointer;
+  outline: none;
   -webkit-appearance: none;
   appearance: none;
 }
 
+button:focus,
+button:active,
 button:focus-visible {
-  outline: 2px solid var(--cyan-soft);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: none;
 }
 
 .hidden {
@@ -926,7 +929,6 @@ button:focus-visible {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
   padding: 18px 18px 12px;
   background: rgba(10, 20, 36, 0.5);
   border-bottom: 1px solid rgba(148, 197, 255, 0.12);
@@ -963,7 +965,6 @@ button:focus-visible {
 .modal-body {
   display: flex;
   flex-direction: column;
-  gap: 12px;
   padding: 14px 18px 6px;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
@@ -972,7 +973,6 @@ button:focus-visible {
 .field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
   min-width: 0;
 }
 
@@ -1021,7 +1021,6 @@ button:focus-visible {
 
 .key-wrap {
   display: flex;
-  gap: 6px;
 }
 
 .key-wrap input {
@@ -1044,6 +1043,7 @@ button:focus-visible {
 .field-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
+  grid-gap: 10px;
   gap: 10px;
 }
 
@@ -1074,17 +1074,18 @@ button:focus-visible {
 
 .modal-actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-wrap: nowrap;
   padding: 12px 18px 14px;
   background: rgba(8, 16, 30, 0.65);
   border-top: 1px solid rgba(148, 197, 255, 0.12);
 }
 
 .btn {
-  flex: 1 1 140px;
+  flex: 1 1 0;
+  min-width: 0;
   height: 46px;
-  padding: 0 12px;
+  padding: 0 10px;
+  white-space: nowrap;
   border-radius: 14px;
   font-size: 13px;
   font-weight: 800;
@@ -1691,7 +1692,6 @@ button:focus-visible {
 }
 
 .modal-body {
-  gap: 10px;
   padding: 12px 16px 4px;
 }
 
@@ -1767,7 +1767,6 @@ button:focus-visible {
 
 .proxy-toggle {
   align-items: center;
-  gap: 8px;
   padding: 8px 10px;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.03);
@@ -1800,7 +1799,6 @@ button:focus-visible {
 }
 
 .modal-actions {
-  gap: 8px;
   padding: 10px 16px 14px;
   background: transparent;
   border-top: 1px solid var(--line);
@@ -1871,4 +1869,21 @@ button:focus-visible {
   .pad .pad-btn + .pad-btn {
     margin-left: 8px;
   }
+}
+
+/* Отступы в настройках без flex-gap (Android 8.1 / старые WebView). */
+.modal-body > * + * {
+  margin-top: 10px;
+}
+.field > * + * {
+  margin-top: 5px;
+}
+.key-wrap > * + * {
+  margin-left: 6px;
+}
+.modal-actions > * + * {
+  margin-left: 8px;
+}
+.proxy-toggle input {
+  margin-right: 8px;
 }
