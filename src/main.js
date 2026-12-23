@@ -1809,6 +1809,10 @@ async function boot() {
       // когда цель сзади. Иначе едем вперёд дугой — без «беспричинных» разворотов назад.
       let reverse = !!action.reverse;
       if (reverse && (dist > 2.5 || rel.ahead > 0.2)) reverse = false;
+      // Радиус разворота машинки ~1.34 м: если точка сзади и ближе 2.8 м,
+      // вперёд по дуге до неё не добраться — она будет вечно кружить вокруг.
+      // В таком случае коротко сдаём назад (это не меняет маршрут модели).
+      if (!reverse && rel.ahead < -0.05 && dist < 2.8) reverse = true;
       const tRight = reverse ? -rel.right : rel.right;
       const tAhead = reverse ? -rel.ahead : rel.ahead;
       const tb = Math.atan2(tRight, tAhead);
