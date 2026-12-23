@@ -2436,24 +2436,39 @@ async function boot() {
 
   // ---------------------------------------------------------------- fullscreen
   const rootEl = document.documentElement;
-  const fsSupported = !!(rootEl.requestFullscreen || rootEl.webkitRequestFullscreen);
+  // В Android-приложении системные панели прячутся нативно (MainActivity).
+  const androidFs =
+    typeof window.AndroidFullscreen !== 'undefined' && window.AndroidFullscreen ? window.AndroidFullscreen : null;
+  const fsSupported = !!androidFs || !!(rootEl.requestFullscreen || rootEl.webkitRequestFullscreen);
   let fsCtaDismissed = false;
+  let nativeFull = false;
 
   function isFullscreen() {
+    if (nativeFull) return true;
     return !!(document.fullscreenElement || document.webkitFullscreenElement);
   }
 
   async function enterFullscreen() {
     if (!fsSupported) return;
-    try {
-      if (rootEl.requestFullscreen) {
-        await rootEl.requestFullscreen({ navigationUI: 'hide' });
-      } else if (rootEl.webkitRequestFullscreen) {
-        rootEl.webkitRequestFullscreen();
+    if (androidFs) {
+      try {
+        androidFs.setFullscreen(true);
+      } catch {
+        showToast('Не удалось войти в полноэкранный режим', 'warn');
+        return;
       }
-    } catch {
-      showToast('Не удалось войти в полноэкранный режим', 'warn');
-      return;
+      nativeFull = true;
+    } else {
+      try {
+        if (rootEl.requestFullscreen) {
+          await rootEl.requestFullscreen({ navigationUI: 'hide' });
+        } else if (rootEl.webkitRequestFullscreen) {
+          rootEl.webkitRequestFullscreen();
+        }
+      } catch {
+        showToast('Не удалось войти в полноэкранный режим', 'warn');
+        return;
+      }
     }
     // Блокировка ландшафта работает не во всех браузерах — тихо игнорируем.
     try {
@@ -2467,11 +2482,20 @@ async function boot() {
   }
 
   async function exitFullscreen() {
-    try {
-      if (document.exitFullscreen) await document.exitFullscreen();
-      else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
-    } catch {
-      // ignore
+    if (androidFs) {
+      try {
+        androidFs.setFullscreen(false);
+      } catch {
+        // ignore
+      }
+      nativeFull = false;
+    } else {
+      try {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      } catch {
+        // ignore
+      }
     }
     try {
       if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock();

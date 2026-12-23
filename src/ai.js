@@ -158,12 +158,27 @@ function isStaticHosting() {
   }
 }
 
+function isNativeApp() {
+  try {
+    const cap = window.Capacitor;
+    if (!cap) return false;
+    if (typeof cap.isNativePlatform === 'function') return cap.isNativePlatform();
+    if (typeof cap.getPlatform === 'function') return cap.getPlatform() !== 'web';
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
 /**
  * Если включён CORS-прокси, абсолютный URL запроса кодируется в
  * <proxyBase>/<base64url>. proxyBase по умолчанию /proxy (Go-сервер рядом),
  * но можно указать внешний прокси, например https://host.example/proxy.
  */
 function wireUrl(settings, url) {
+  // В Android-приложении включён CapacitorHttp: fetch идёт через нативный HTTP
+  // и не ограничен CORS, поэтому прокси там не нужен и не используется.
+  if (isNativeApp()) return url;
   if (!settings?.useProxy) return url;
   if (!/^https?:\/\//i.test(url)) return url;
   let base = String(settings.proxyBase || '').trim().replace(/\/+$/, '');
