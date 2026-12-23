@@ -112,6 +112,7 @@ textarea {
 
 button {
   margin: 0;
+  padding: 0;
   border: 0;
   background: none;
   color: inherit;
@@ -980,8 +981,7 @@ button:focus-visible {
 }
 
 .modal-body {
-  display: flex;
-  flex-direction: column;
+  display: block;
   flex: 1 1 auto;
   min-height: 0;
   padding: 14px 18px 6px;
@@ -990,12 +990,13 @@ button:focus-visible {
 }
 
 .field {
-  display: flex;
-  flex-direction: column;
+  display: block;
   min-width: 0;
 }
 
 .field > span {
+  display: block;
+  margin-bottom: 5px;
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.2px;
@@ -1004,7 +1005,10 @@ button:focus-visible {
 
 .field input,
 .field select {
+  display: block;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   height: 46px;
   padding: 0 13px;
   border-radius: 13px;
@@ -1040,10 +1044,13 @@ button:focus-visible {
 
 .key-wrap {
   display: flex;
+  align-items: stretch;
+  width: 100%;
 }
 
 .key-wrap input {
-  flex: 1;
+  flex: 1 1 auto;
+  width: auto;
   min-width: 0;
 }
 
@@ -1060,10 +1067,19 @@ button:focus-visible {
 }
 
 .field-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  grid-gap: 10px;
-  gap: 10px;
+  display: flex;
+  align-items: flex-start;
+  width: 100%;
+}
+
+.field-row > .field {
+  flex: 1 1 0;
+  width: 50%;
+  min-width: 0;
+}
+
+.field-row > .field + .field {
+  margin-left: 10px;
 }
 
 .api-note {
@@ -1891,9 +1907,6 @@ button:focus-visible {
 .modal-body > * + * {
   margin-top: 10px;
 }
-.field > * + * {
-  margin-top: 5px;
-}
 .key-wrap > * + * {
   margin-left: 6px;
 }
@@ -1933,8 +1946,8 @@ button:focus-visible {
   .modal-body > * + * {
     margin-top: 7px;
   }
-  .field > * + * {
-    margin-top: 3px;
+  .field > span {
+    margin-bottom: 3px;
   }
   .field input,
   .field select {
@@ -1958,4 +1971,46 @@ button:focus-visible {
   .center-controls {
     bottom: calc(var(--safe-bottom) + 8px);
   }
+}
+
+/* Поля ввода в настройках: надёжная блочная раскладка для старых WebView. */
+.modal-body .field input[type='text'],
+.modal-body .field input[type='url'],
+.modal-body .field input[type='password'],
+.modal-body .field input[type='number'] {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0;
+  line-height: normal;
+}
+
+.modal-body .key-wrap input[type='password'],
+.modal-body .key-wrap input[type='text'] {
+  width: auto;
+  flex: 1 1 auto;
+}
+
+.modal-body .field-row {
+  display: flex;
+  width: 100%;
+}
+
+.modal-body .field-row > .field {
+  flex: 1 1 0;
+  width: 50%;
+  min-width: 0;
+}
+
+.modal-body .field-row > .field + .field {
+  margin-left: 10px;
+}
+
+.modal-body .test-result:empty {
+  display: none;
+}
+
+.modal-body .test-result {
+  display: block;
 }
