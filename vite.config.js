@@ -68,7 +68,11 @@ export default defineConfig({
   server: { host: '127.0.0.1' },
   plugins: [devCorsProxy()],
   build: {
-    target: 'es2020',
+    // Android 8.1 WebView — это Chromium 61: нужен старый синтаксис без
+    // optional chaining / nullish coalescing и без modulepreload.
+    target: 'es2015',
+    cssTarget: 'chrome61',
+    modulePreload: false,
     chunkSizeWarningLimit: 900,
   },
 });
