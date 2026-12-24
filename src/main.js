@@ -1628,7 +1628,9 @@ async function boot() {
     const seq = ++aiSeq;
     const startedAt = performance.now();
     state.aiBusy = true;
-    setStatus(telemetryOnly ? 'ИИ: телеметрия (vision 503)…' : 'ИИ: думает…', 'thinking');
+    // При prefetch робот ещё выполняет текущий план — не показываем «думает»,
+    // чтобы интерфейс не выглядел зависшим.
+    if (!prefetch) setStatus(telemetryOnly ? 'ИИ: телеметрия (vision 503)…' : 'ИИ: думает…', 'thinking');
 
     const ac = new AbortController();
     aiController = ac;
