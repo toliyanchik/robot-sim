@@ -1503,10 +1503,49 @@ async function boot() {
     return state.telemetryMode ? 'ИИ: телеметрия (vision 503)' : 'ИИ: выполняет';
   }
 
+  function captureOrigin(promptData) {
+    return {
+      x: core.x,
+      z: core.z,
+      yaw: core.yaw,
+      goalX: promptData?.goal ? promptData.goal.x : null,
+      goalZ: promptData?.goal ? promptData.goal.z : null,
+    };
+  }
+
+  function reanchorGoto(action, origin) {
+    if (action.type !== 'goto' || !origin) return action;
+    const activeGoal = goals.length ? goals[0] : null;
+    // Точку у цели не сдвигаем: она должна остаться реальной координатой цели.
+    if (origin.goalX !== null && origin.goalZ !== null) {
+      const toGoal = Math.hypot(action.x - origin.goalX, action.z - origin.goalZ);
+      if (toGoal <= 2.2 && activeGoal) {
+        return { ...action, x: activeGoal.x, z: activeGoal.z };
+      }
+    }
+    const movedDist = Math.hypot(core.x - origin.x, core.z - origin.z);
+    let dyaw = core.yaw - origin.yaw;
+    while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+    while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+    if (movedDist < 0.05 && Math.abs(dyaw) < 0.03) return action;
+    // Переносим запланированную точку в систему текущей позиции/курса робота:
+    // план, построенный заранее (prefetch), остаётся актуальным и не тянет назад.
+    const rel = toRobotFrame(action.x - origin.x, action.z - origin.z, origin.yaw);
+    const nx = core.x - Math.sin(core.yaw) * rel.ahead + Math.cos(core.yaw) * rel.right;
+    const nz = core.z - Math.cos(core.yaw) * rel.ahead - Math.sin(core.yaw) * rel.right;
+    return {
+      ...action,
+      x: Math.round(clamp(nx, -17.2, 17.2) * 100) / 100,
+      z: Math.round(clamp(nz, -17.2, 17.2) * 100) / 100,
+    };
+  }
+
   function applyPlanFromAI(plan, opts = {}) {
     state.pendingPlan = null;
     state.stuckNotice = false;
-    state.actionQueue = plan.actions.map((a) => {
+    const origin = opts.origin || null;
+    state.actionQueue = plan.actions.map((raw) => {
+      const a = reanchorGoto(raw, origin);
       const ms = Number.isFinite(Number(a.ms)) && Number(a.ms) > 0 ? Number(a.ms) : (a.type === 'goto' ? 6000 : a.type === 'face' ? 3000 : 300);
       return { ...a, remaining: ms / 1000 };
     });
@@ -1605,6 +1644,7 @@ async function boot() {
     try {
       if (telemetryOnly) {
         const promptData = collectPromptData(0);
+        const origin = captureOrigin(promptData);
         const promptText = buildCompactUserPrompt({ ...promptData, framesCount: 0 });
         const result = await requestPlan(settings, promptText, [], ac.signal, {
           compact: true,
@@ -1612,7 +1652,7 @@ async function boot() {
         });
         if (seq !== aiSeq || state.mode !== 'ai' || state.paused) return;
         state.lastAiLatencyMs = performance.now() - startedAt;
-        deliverPlan(result.plan, { telemetry: true, freshFailure: false });
+        deliverPlan(result.plan, { telemetry: true, freshFailure: false, origin });
         return;
       }
 
@@ -1638,6 +1678,7 @@ async function boot() {
         const attempt = attempts[i];
         try {
           const promptData = collectPromptData(attempt.frames.length);
+          const origin = captureOrigin(promptData);
           const promptPayload = { ...promptData, framesCount: attempt.frames.length };
           const promptText = attempt.compact
             ? buildCompactUserPrompt(promptPayload)
@@ -1653,7 +1694,7 @@ async function boot() {
           if (state.mode !== 'ai' || state.paused) return;
           state.lastAiLatencyMs = performance.now() - startedAt;
           const wasTelemetry = state.telemetryMode;
-          deliverPlan(result.plan, { telemetry: false, kind: attempt.kind }, wasTelemetry);
+          deliverPlan(result.plan, { telemetry: false, kind: attempt.kind, origin }, wasTelemetry);
           return;
         } catch (err) {
           if (seq !== aiSeq) return;
@@ -1727,6 +1768,7 @@ async function boot() {
       if (!telemetryOnly && !is429 && retryable) {
         try {
           const promptData = collectPromptData(0);
+          const origin = captureOrigin(promptData);
           const promptText = buildCompactUserPrompt({ ...promptData, framesCount: 0 });
           const result = await requestPlan(settings, promptText, [], ac.signal, {
             compact: true,
@@ -1734,7 +1776,7 @@ async function boot() {
           });
           if (seq !== aiSeq || state.mode !== 'ai' || state.paused) return;
           state.lastAiLatencyMs = performance.now() - startedAt;
-          deliverPlan(result.plan, { telemetry: true, freshFailure: true });
+          deliverPlan(result.plan, { telemetry: true, freshFailure: true, origin });
           return;
         } catch (te) {
           if (seq !== aiSeq) return;
@@ -1885,9 +1927,14 @@ async function boot() {
     const now = performance.now();
 
     if (state.actionQueue.length) {
-      // Не делаем prefetch со старыми координатами: план, построенный 2–8 секунд назад,
-      // устаревает, и машинка может развернуться назад к уже пройденной точке.
-      // Следующий план запрашиваем сразу после завершения текущей очереди — от текущей позиции.
+      // Prefetch следующего плана ближе к концу очереди. Координаты плана при применении
+      // пересчитываются в систему текущей позиции (reanchorGoto), поэтому он не тянет назад,
+      // а машинка не ждёт ответа модели на месте между планами.
+      if (!state.pendingPlan && !state.aiBusy && now >= state.nextDecisionAt && state.rateLimitedUntil <= now) {
+        const remainingEst = state.actionQueue.reduce((sum, a) => sum + estimateActionRemaining(a), 0);
+        const lead = clamp((Number(state.lastAiLatencyMs) || 1800) / 1000 + 0.6, 1.2, 6);
+        if (remainingEst <= lead) requestDecision({ prefetch: true });
+      }
       const action = state.actionQueue[0];
       action.remaining -= dt;
       const input = executeActionControl(action);
