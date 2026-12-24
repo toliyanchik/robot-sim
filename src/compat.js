@@ -1,4 +1,27 @@
 // Минимальная совместимость со старыми Android WebView (Chromium 61 / Android 8.1).
+// Object.fromEntries нужен нативному мосту CapacitorHttp (patch fetch),
+// в Chromium 61 его ещё нет (появился в Chrome 73).
+if (typeof Object.fromEntries !== 'function') {
+  Object.fromEntries = function fromEntries(iterable) {
+    const obj = {};
+    if (!iterable) return obj;
+    if (typeof iterable.forEach === 'function') {
+      iterable.forEach((pair) => {
+        if (pair && pair.length >= 2) obj[pair[0]] = pair[1];
+      });
+      return obj;
+    }
+    if (typeof iterable[Symbol.iterator] === 'function') {
+      for (const pair of iterable) {
+        if (pair && pair.length >= 2) obj[pair[0]] = pair[1];
+      }
+      return obj;
+    }
+    for (const key of Object.keys(iterable)) obj[key] = iterable[key];
+    return obj;
+  };
+}
+
 // AbortController появился только в Chrome 66, а main.js использует его для
 // таймаутов и отмены AI-запросов.
 if (typeof window !== 'undefined' && typeof window.AbortController !== 'function') {
