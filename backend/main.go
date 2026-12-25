@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -45,6 +46,22 @@ func writeProxyError(w http.ResponseWriter, status int, msg string) {
 	_ = json.NewEncoder(w).Encode(out)
 }
 
+var proxyClient = &http.Client{
+	Timeout: 60 * time.Second,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("too many redirects")
+		}
+		return nil
+	},
+	Transport: &http.Transport{
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+		ForceAttemptHTTP2:   true,
+	},
+}
+
 func handleProxy(w http.ResponseWriter, r *http.Request) {
 	// CORS нужен, если статический фронтенд (например, GitHub Pages) обращается
 	// к отдельно развёрнутому Go-прокси с другого origin.
@@ -56,6 +73,7 @@ func handleProxy(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, Accept-Language, X-Api-Key, HTTP-Referer, X-Title")
 	w.Header().Set("Access-Control-Expose-Headers", "Retry-After, Content-Type")
+	w.Header().Set("Access-Control-Max-Age", "600")
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -87,7 +105,7 @@ func handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL.String(), strings.NewReader(string(body)))
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL.String(), bytes.NewReader(body))
 	if err != nil {
 		writeProxyError(w, http.StatusBadRequest, "Прокси: не удалось создать запрос")
 		return
@@ -99,15 +117,7 @@ func handleProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Header.Set("Accept-Encoding", "identity")
 
-	client := &http.Client{
-		Timeout: 180 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return errors.New("too many redirects")
-			}
-			return nil
-		},
-	}
+	client := proxyClient
 	resp, err := client.Do(req)
 	if err != nil {
 		writeProxyError(w, http.StatusBadGateway, "Прокси не смог достучаться до "+targetURL.Host+": "+err.Error())
@@ -189,7 +199,7 @@ func main() {
 		Handler:           securityHeaders(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
-		WriteTimeout:      200 * time.Second,
+		WriteTimeout:      75 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
 	log.Printf("RoboVision server listening on http://%s (dist: %s)", addr, distDir)

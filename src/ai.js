@@ -191,6 +191,117 @@ function buildHeaders(settings) {
   return headers;
 }
 
+function getNativeCap() {
+  try {
+    const cap = window.Capacitor;
+    if (!cap) return null;
+    const native =
+      typeof cap.isNativePlatform === 'function'
+        ? cap.isNativePlatform()
+        : typeof cap.getPlatform === 'function'
+          ? cap.getPlatform() !== 'web'
+          : false;
+    if (!native || typeof cap.nativePromise !== 'function') return null;
+    return cap;
+  } catch {
+    return null;
+  }
+}
+
+function abortError() {
+  const err = new Error('Aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function waitWithSignal(promise, signal) {
+  if (!signal || typeof signal.addEventListener !== 'function') return promise;
+  if (signal.aborted) {
+    return Promise.reject(abortError());
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      reject(abortError());
+    };
+    signal.addEventListener('abort', onAbort);
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        if (typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        if (typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
+function nativeResponseToResponse(nativeRes) {
+  const status = Number(nativeRes?.status || 0);
+  const rawHeaders = nativeRes?.headers || {};
+  const lower = {};
+  Object.keys(rawHeaders).forEach((k) => {
+    lower[String(k).toLowerCase()] = String(rawHeaders[k] ?? '');
+  });
+  let data = nativeRes?.data;
+  if (data === undefined || data === null) data = '';
+  const textValue = typeof data === 'string' ? data : JSON.stringify(data);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: '',
+    url: nativeRes?.url || '',
+    headers: {
+      get(name) {
+        return lower[String(name || '').toLowerCase()] || '';
+      },
+    },
+    async text() {
+      return textValue;
+    },
+    async json() {
+      if (typeof data !== 'string') return data;
+      return JSON.parse(textValue);
+    },
+  };
+}
+
+/**
+ * В Android-приложении идём напрямую в CapacitorHttp.request (через nativePromise),
+ * минуя патч fetch: нет лишних Headers/Request/Response и двойного JSON.stringify,
+ * зато работают connectTimeout/readTimeout и путь короче на старом WebView.
+ */
+async function apiFetch(url, init = {}, signal, options = {}) {
+  const cap = getNativeCap();
+  if (!cap) return fetch(url, { ...init, signal });
+  const method = String(init.method || 'GET').toUpperCase();
+  const payload = {
+    url,
+    method,
+    headers: init.headers || {},
+    connectTimeout: Number(options.connectTimeout) || 5000,
+    readTimeout: Number(options.readTimeout) || 25000,
+    responseType: 'text',
+  };
+  if (init.body !== undefined && init.body !== null) {
+    payload.data = init.body;
+    payload.dataType = 'json';
+  }
+  const nativeRes = await waitWithSignal(
+    cap.nativePromise('CapacitorHttp', 'request', payload),
+    signal
+  );
+  return nativeResponseToResponse(nativeRes);
+}
+
 async function httpError(res) {
   let body = '';
   try {
@@ -273,7 +384,11 @@ function applyCompatParams(body, settings) {
   }
   // DeepSeek Vision: без отключения reasoning модель тратит весь max_tokens на рассуждения
   // и возвращает пустой content. reasoning_effort: "none" даёт чистый JSON за ~1.5 с.
-  if (/deepseek/i.test(model) && /(v4|vision)/i.test(model)) {
+  if (/deepseek/i.test(model) && /(v4|vision|(?:^|[-_/])vl(?:[-_.]|$))/i.test(model)) {
+    body.reasoning_effort = 'none';
+  }
+  // Прочие reasoning-capable vision-модели: не тратим время на скрытые рассуждения.
+  if (/(?:^|[\/:])(?:o1|o3|o4|gpt-5)|gemini|qwen|qwq|glm|grok/i.test(model)) {
     body.reasoning_effort = 'none';
   }
   return body;
@@ -313,20 +428,23 @@ export async function requestPlan(settings, promptText, frames, signal, options 
 
   const body = { model: String(settings.model).trim(), messages };
   if (!options.omitMaxTokens) {
-    // Reasoning-vision модели (DeepSeek V4 Vision, Nemotron и др.) тратят часть бюджета
-    // на скрытые рассуждения: при 500 токенах content приходит пустым/обрезанным.
-    body.max_tokens = Math.max(256, Number(options.maxTokens) || 1200);
+    // 700 токенов достаточно для thought + 6 действий и ограничивает лишнюю генерацию.
+    body.max_tokens = Math.max(256, Number(options.maxTokens) || 700);
   }
-  applyCompatParams(body, settings);
+  if (!options.omitCompatParams) applyCompatParams(body, settings);
 
   let res;
   try {
-    res = await fetch(url, {
-      method: 'POST',
-      headers: buildHeaders(settings),
-      body: JSON.stringify(body),
+    res = await apiFetch(
+      url,
+      {
+        method: 'POST',
+        headers: buildHeaders(settings),
+        body: JSON.stringify(body),
+      },
       signal,
-    });
+      { readTimeout: options.readTimeout }
+    );
   } catch (err) {
     if (signal?.aborted || err?.name === 'AbortError') throw err;
     throw new Error(`Сетевая ошибка (CORS/сеть): ${err?.message || err}`);
@@ -373,12 +491,16 @@ export async function testConnection(settings, signal) {
       },
       settings
     );
-    res = await fetch(url, {
-      method: 'POST',
-      headers: buildHeaders(settings),
-      body: JSON.stringify(tcBody),
+    res = await apiFetch(
+      url,
+      {
+        method: 'POST',
+        headers: buildHeaders(settings),
+        body: JSON.stringify(tcBody),
+      },
       signal,
-    });
+      { readTimeout: 15000 }
+    );
   } catch (err) {
     if (signal?.aborted || err?.name === 'AbortError') throw err;
     throw new Error(`Сетевая ошибка (CORS/сеть): ${err?.message || err}`);
@@ -436,12 +558,16 @@ export async function testVision(settings, imageDataUrl, signal, options = {}) {
         },
         settings
       );
-      res = await fetch(url, {
-        method: 'POST',
-        headers: buildHeaders(settings),
-        body: JSON.stringify(tvBody),
+      res = await apiFetch(
+        url,
+        {
+          method: 'POST',
+          headers: buildHeaders(settings),
+          body: JSON.stringify(tvBody),
+        },
         signal,
-      });
+        { readTimeout: 15000 }
+      );
     } catch (err) {
       if (signal?.aborted || err?.name === 'AbortError') throw err;
       lastErr = new Error(`Сетевая ошибка (CORS/сеть): ${err?.message || err}`);
@@ -486,17 +612,23 @@ export async function testVision(settings, imageDataUrl, signal, options = {}) {
   throw lastErr || new Error('Vision-запрос не удался');
 }
 
+const modelsCache = new Map();
+
 /** Пытается получить с эндпоинта список моделей и отобрать похожие на vision. */
 export async function suggestVisionModels(settings, signal) {
   try {
     const chatUrl = normalizeEndpoint(settings.endpoint);
     if (!chatUrl) return [];
     const base = chatUrl.replace(/\/chat\/completions$/i, '');
-    const res = await fetch(wireUrl(settings, `${base}/models`), {
-      method: 'GET',
-      headers: buildHeaders(settings),
+    const cacheKey = `${base}|${settings.apiKey || ''}`;
+    const cached = modelsCache.get(cacheKey);
+    if (cached && Date.now() - cached.t < 5 * 60 * 1000) return cached.ids;
+    const res = await apiFetch(
+      wireUrl(settings, `${base}/models`),
+      { method: 'GET', headers: buildHeaders(settings) },
       signal,
-    });
+      { readTimeout: 10000 }
+    );
     if (!res.ok) return [];
     const data = await res.json();
     const raw = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];
@@ -518,7 +650,9 @@ export async function suggestVisionModels(settings, signal) {
       return n;
     };
     const likely = uniq.filter((id) => visionRe.test(id)).sort((a, b) => score(b) - score(a));
-    return likely.slice(0, 8);
+    const resultIds = likely.slice(0, 8);
+    modelsCache.set(cacheKey, { t: Date.now(), ids: resultIds });
+    return resultIds;
   } catch {
     return [];
   }

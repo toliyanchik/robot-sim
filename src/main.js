@@ -266,12 +266,16 @@ async function boot() {
     actionQueue: [],
     pendingPlan: null,
     lastAiLatencyMs: 1800,
+    avgAiLatencyMs: 1800,
+    compatDisabled: false,
+    detailLowDisabled: false,
     nextDecisionAt: 0,
     lastError: '',
     lastThought: '',
     selectedObstacleId: null,
     objectType: 'crate',
     conservative: false,
+    lastVisionFormat: null,
     rateLimitedUntil: 0,
     backoffMs: 8000,
     transientBackoffMs: 5000,
@@ -322,39 +326,20 @@ async function boot() {
     rawFrameCount = Math.min(RAW_FRAME_MAX, rawFrameCount + 1);
   }
 
-  function blobToDataURL(blob) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(reader.error || new Error('FileReader error'));
-      reader.readAsDataURL(blob);
-    });
-  }
-
-  // Асинхронное кодирование JPEG (toBlob не блокирует главный поток).
-  async function encodeFrames(count) {
-    const n = Math.min(count, rawFrameCount);
+  // Кадр 224x126: синхронный toDataURL быстрее, чем toBlob + FileReader на старом WebView,
+  // и не зависит от асинхронных callback'ов, которые могут не прийти.
+  function encodeFrames(count) {
+    const n = Math.max(0, Math.min(count, rawFrameCount));
     const urls = [];
     for (let i = n; i >= 1; i--) {
       const idx = (rawFrameWrite - i + RAW_FRAME_MAX * 2) % RAW_FRAME_MAX;
       encodeCtx.putImageData(rawFrameSlots[idx].imageData, 0, 0);
-      let url = '';
-      if (typeof encodeCanvas.toBlob === 'function') {
-        try {
-          const blob = await new Promise((resolve) => encodeCanvas.toBlob(resolve, 'image/jpeg', 0.62));
-          if (blob) url = await blobToDataURL(blob);
-        } catch {
-          // fallback ниже
-        }
+      try {
+        const url = encodeCanvas.toDataURL('image/jpeg', 0.62);
+        if (url) urls.push(url);
+      } catch (err) {
+        console.warn('[RoboVision] Не удалось закодировать POV-кадр:', err);
       }
-      if (!url) {
-        try {
-          url = encodeCanvas.toDataURL('image/jpeg', 0.62);
-        } catch (err) {
-          console.warn('[RoboVision] Не удалось закодировать POV-кадр:', err);
-        }
-      }
-      if (url) urls.push(url);
     }
     return urls;
   }
@@ -1236,22 +1221,8 @@ async function boot() {
     povMainCam.updateMatrixWorld();
   }
 
-  let povReadBusy = false;
-  let useAsyncRead = typeof renderer.readRenderTargetPixelsAsync === 'function';
-
-  function finishPovFrame() {
-    if (!core.ready || state.paused) {
-      povReadBusy = false;
-      return;
-    }
-    core.preparePov();
-    previewCtx.putImageData(core.getImageData(), 0, 0);
-    pushRawFrame();
-    povReadBusy = false;
-  }
-
   function renderPovFrame() {
-    if (!core.ready || povReadBusy) return;
+    if (!core.ready || state.paused) return;
     updatePovCameras();
 
     const wasVisible = robotGroup.visible;
@@ -1261,30 +1232,13 @@ async function boot() {
     renderer.setRenderTarget(null);
     robotGroup.visible = wasVisible;
 
-    const pixels = core.getPixelBuffer();
-    povReadBusy = true;
-
-    if (useAsyncRead) {
-      // PBO + fence: не блокируем GPU-конвейер синхронным readPixels.
-      renderer
-        .readRenderTargetPixelsAsync(povTarget, 0, 0, POV_W, POV_H, pixels)
-        .then(finishPovFrame)
-        .catch(() => {
-          useAsyncRead = false;
-          try {
-            renderer.readRenderTargetPixels(povTarget, 0, 0, POV_W, POV_H, pixels);
-            finishPovFrame();
-          } catch {
-            povReadBusy = false;
-          }
-        });
-    } else {
-      try {
-        renderer.readRenderTargetPixels(povTarget, 0, 0, POV_W, POV_H, pixels);
-        finishPovFrame();
-      } catch {
-        povReadBusy = false;
-      }
+    try {
+      renderer.readRenderTargetPixels(povTarget, 0, 0, POV_W, POV_H, core.getPixelBuffer());
+      core.preparePov();
+      previewCtx.putImageData(core.getImageData(), 0, 0);
+      pushRawFrame();
+    } catch {
+      // ignore
     }
   }
 
@@ -1503,6 +1457,13 @@ async function boot() {
     return state.telemetryMode ? 'ИИ: телеметрия (vision 503)' : 'ИИ: выполняет';
   }
 
+  function noteAiLatency(ms) {
+    const value = Math.max(50, Number(ms) || 0);
+    state.lastAiLatencyMs = value;
+    const prev = Number(state.avgAiLatencyMs) || 0;
+    state.avgAiLatencyMs = prev > 0 ? prev * 0.65 + value * 0.35 : value;
+  }
+
   function captureOrigin(promptData) {
     return {
       x: core.x,
@@ -1621,8 +1582,12 @@ async function boot() {
     const startNow = performance.now();
     const telemetryOnly = state.telemetryMode && startNow < state.visionBlockedUntil;
     if (!telemetryOnly && !rawFrameCount) {
-      state.nextDecisionAt = performance.now() + 150;
-      return;
+      // Не ждём очередных 350 мс POV-рендера: делаем свежий кадр прямо сейчас.
+      if (core.ready && !state.paused) renderPovFrame();
+      if (!rawFrameCount) {
+        state.nextDecisionAt = performance.now() + 150;
+        return;
+      }
     }
 
     const seq = ++aiSeq;
@@ -1640,7 +1605,7 @@ async function boot() {
       } catch {
         // ignore
       }
-    }, 45000);
+    }, 30000);
     let encodedFrames = [];
 
     try {
@@ -1648,12 +1613,14 @@ async function boot() {
         const promptData = collectPromptData(0);
         const origin = captureOrigin(promptData);
         const promptText = buildCompactUserPrompt({ ...promptData, framesCount: 0 });
+        const reqStarted = performance.now();
         const result = await requestPlan(settings, promptText, [], ac.signal, {
           compact: true,
           mergeSystem: true,
+          omitCompatParams: state.compatDisabled,
         });
         if (seq !== aiSeq || state.mode !== 'ai' || state.paused) return;
-        state.lastAiLatencyMs = performance.now() - startedAt;
+        noteAiLatency(performance.now() - reqStarted);
         deliverPlan(result.plan, { telemetry: true, freshFailure: false, origin });
         return;
       }
@@ -1667,14 +1634,21 @@ async function boot() {
         return;
       }
 
-      // Совместимые vision-форматы (POV-кадры остаются всегда).
+      // Совместимые vision-форматы (POV-кадры остаются всегда), detail:low первым.
+      // Список сокращён до реально нужных форматов, чтобы не делать 6–7 запросов подряд.
       const single = frames.slice(-1);
-      const attempts = [{ frames, kind: 'std' }];
-      if (frames.length > 1) attempts.push({ frames: single, single: true, kind: 'one' });
-      attempts.push({ frames: single, single: true, mergeSystem: true, kind: 'merged' });
-      attempts.push({ frames: single, single: true, mergeSystem: true, compact: true, kind: 'compact' });
-      attempts.push({ frames: single, single: true, mergeSystem: true, compact: true, imageFirst: true, kind: 'image-first' });
-      attempts.push({ frames: single, single: true, mergeSystem: true, compact: true, imageString: true, omitMaxTokens: true, kind: 'image-string' });
+      const attempts = [{ frames, kind: 'std', detailLow: true }];
+      if (frames.length > 1) attempts.push({ frames: single, single: true, kind: 'one', detailLow: true });
+      attempts.push({ frames: single, single: true, mergeSystem: true, compact: true, kind: 'merged', detailLow: true });
+      attempts.push({ frames: single, single: true, mergeSystem: true, compact: true, imageString: true, kind: 'image-string', detailLow: true });
+      attempts.push({ frames: single, single: true, mergeSystem: true, kind: 'full-fallback', detailLow: false });
+      if (state.lastVisionFormat) {
+        const cachedIdx = attempts.findIndex((a) => a.kind === state.lastVisionFormat);
+        if (cachedIdx > 0) {
+          const [cached] = attempts.splice(cachedIdx, 1);
+          attempts.unshift(cached);
+        }
+      }
 
       for (let i = 0; i < attempts.length; i++) {
         const attempt = attempts[i];
@@ -1685,16 +1659,20 @@ async function boot() {
           const promptText = attempt.compact
             ? buildCompactUserPrompt(promptPayload)
             : buildUserPrompt(promptPayload);
+          const reqStarted = performance.now();
           const result = await requestPlan(settings, promptText, attempt.frames, ac.signal, {
             mergeSystem: !!attempt.mergeSystem,
             compact: !!attempt.compact,
             imageFirst: !!attempt.imageFirst,
             imageString: !!attempt.imageString,
+            detailLow: !!attempt.detailLow && !state.detailLowDisabled,
             omitMaxTokens: !!attempt.omitMaxTokens,
+            omitCompatParams: !!state.compatDisabled,
           });
           if (seq !== aiSeq) return;
           if (state.mode !== 'ai' || state.paused) return;
-          state.lastAiLatencyMs = performance.now() - startedAt;
+          noteAiLatency(performance.now() - reqStarted);
+          state.lastVisionFormat = attempt.kind;
           const wasTelemetry = state.telemetryMode;
           deliverPlan(result.plan, { telemetry: false, kind: attempt.kind, origin }, wasTelemetry);
           return;
@@ -1707,10 +1685,20 @@ async function boot() {
           if (is429) throw err;
           // Сбой safety screening у провайдера не зависит от формата запроса — не жжём попытки.
           if (/safety screening/i.test(msgText)) throw err;
-          const retryable =
-            [400, 404, 415, 422].includes(status) || (status >= 500 && status <= 599);
-          if (retryable && i < attempts.length - 1) {
-            setStatus(`Vision ${status}: пробую формат ${i + 2}/${attempts.length}…`, 'thinking');
+          const formatRetryable = [400, 404, 415, 422].includes(status);
+          // Точечный повтор без проблемного поля вместо перебора всех форматов.
+          if (formatRetryable && attempt.detailLow && !state.detailLowDisabled && /detail/i.test(msgText)) {
+            state.detailLowDisabled = true;
+            i -= 1;
+            continue;
+          }
+          const paramProblem = /reasoning|unknown (?:field|parameter)|unrecognized|unsupported (?:param|field)|invalid (?:param|field)|extra inputs|unexpected keyword/i.test(msgText);
+          if (formatRetryable && paramProblem && !state.compatDisabled) {
+            state.compatDisabled = true;
+            i -= 1;
+            continue;
+          }
+          if (formatRetryable && i < attempts.length - 1) {
             continue;
           }
           throw err;
@@ -1722,11 +1710,11 @@ async function boot() {
       let status = Number(curErr?.status || 0);
       let msgText = String(curErr?.message || '');
       let is429 = status === 429 || /\b429\b/.test(msgText);
-      let retryable =
-        [400, 404, 415, 422].includes(status) || (status >= 500 && status <= 599);
+      const payloadError = [400, 404, 415, 422].includes(status);
+      let retryable = payloadError || (status >= 500 && status <= 599);
 
-      // 1) Если все vision-форматы упали — ищем vision-модель на том же эндпоинте.
-      if (!telemetryOnly && !is429 && retryable && !state.autoModelTried && encodedFrames.length) {
+      // 1) Если все vision-форматы упали из-за формата — ищем vision-модель на том же эндпоинте.
+      if (!telemetryOnly && !is429 && payloadError && !state.autoModelTried && encodedFrames.length) {
         state.autoModelTried = true;
         setStatus('Подбираю vision-модель на эндпоинте…', 'thinking');
         let candidates = [];
@@ -1735,7 +1723,7 @@ async function boot() {
         } catch {
           candidates = [];
         }
-        candidates = candidates.filter((m) => m && m !== settings.model).slice(0, 2);
+        candidates = candidates.filter((m) => m && m !== settings.model).slice(0, 1);
         for (const cand of candidates) {
           if (seq !== aiSeq || state.mode !== 'ai' || state.paused) return;
           try {
@@ -1751,6 +1739,9 @@ async function boot() {
             state.visionBlockedUntil = 0;
             state.visionRetryDelayMs = 30000;
             state.telemetryNoticeShown = false;
+            state.lastVisionFormat = null;
+            state.compatDisabled = false;
+            state.detailLowDisabled = false;
             state.nextDecisionAt = 0;
             state.rateLimitedUntil = 0;
             state.backoffMs = 8000;
@@ -1772,19 +1763,21 @@ async function boot() {
           const promptData = collectPromptData(0);
           const origin = captureOrigin(promptData);
           const promptText = buildCompactUserPrompt({ ...promptData, framesCount: 0 });
+          const reqStarted = performance.now();
           const result = await requestPlan(settings, promptText, [], ac.signal, {
             compact: true,
             mergeSystem: true,
+            omitCompatParams: state.compatDisabled,
           });
           if (seq !== aiSeq || state.mode !== 'ai' || state.paused) return;
-          state.lastAiLatencyMs = performance.now() - startedAt;
+          noteAiLatency(performance.now() - reqStarted);
           deliverPlan(result.plan, { telemetry: true, freshFailure: true, origin });
           return;
         } catch (te) {
           if (seq !== aiSeq) return;
           if (ac.signal.aborted || te?.name === 'AbortError') {
             if (ac.signal.reason === 'timeout') {
-              setAIError('Таймаут запроса (45 с)');
+              setAIError('Таймаут запроса (30 с)');
               state.nextDecisionAt = performance.now() + 5000;
             }
             return;
@@ -1802,7 +1795,7 @@ async function boot() {
         handleTransientError(curErr, status);
       } else if (ac.signal.aborted || curErr?.name === 'AbortError') {
         if (ac.signal.reason === 'timeout') {
-          setAIError('Таймаут запроса (45 с)');
+          setAIError('Таймаут запроса (30 с)');
           state.nextDecisionAt = performance.now() + 5000;
         }
       } else {
@@ -1932,9 +1925,10 @@ async function boot() {
       // Prefetch следующего плана ближе к концу очереди. Координаты плана при применении
       // пересчитываются в систему текущей позиции (reanchorGoto), поэтому он не тянет назад,
       // а машинка не ждёт ответа модели на месте между планами.
-      if (!state.pendingPlan && !state.aiBusy && now >= state.nextDecisionAt && state.rateLimitedUntil <= now) {
+      if (!state.pendingPlan && !state.aiBusy && state.rateLimitedUntil <= now) {
         const remainingEst = state.actionQueue.reduce((sum, a) => sum + estimateActionRemaining(a), 0);
-        const lead = clamp((Number(state.lastAiLatencyMs) || 1800) / 1000 + 0.6, 1.2, 6);
+        const latencyMs = Number(state.avgAiLatencyMs) || Number(state.lastAiLatencyMs) || 1800;
+        const lead = clamp(latencyMs / 1000 + 0.5, 1.2, 10);
         if (remainingEst <= lead) requestDecision({ prefetch: true });
       }
       const action = state.actionQueue[0];
@@ -2192,8 +2186,16 @@ async function boot() {
       setTestResult('URL прокси должен начинаться с http://, https:// или /', 'error');
       return false;
     }
+    const prevEndpoint = settings.endpoint;
+    const prevModel = settings.model;
     settings = sanitizeSettings(next);
     saveSettingsToCookies(settings);
+    if (settings.endpoint !== prevEndpoint || settings.model !== prevModel) {
+      state.lastVisionFormat = null;
+      state.compatDisabled = false;
+      state.detailLowDisabled = false;
+      state.autoModelTried = false;
+    }
     return true;
   }
 
